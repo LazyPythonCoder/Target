@@ -34,10 +34,11 @@
 // --- Настройка ориентации датчика ---
 constexpr bool GYRO_INVERTED = false;
 
-// --- Пины (Не менять, привязаны к аппаратным регистрам и таймеру!) ---
-const byte CH1_PIN = 2;  // Канал 1 (PD2): поворот мишени вокруг оси (ручной режим)
-const byte CH2_PIN = 3;  // Канал 2 (PD3): тумблер стабилизации (>1500 = вкл)
-const byte CH3_PIN = 4;  // Канал 3 (PD4): триггер поворота на 90° (только при CH2 > 1500)
+// --- Пины для Arduino Nano (ATmega328P) ---
+// Не менять: привязаны к аппаратным регистрам PIND и таймеру Timer1!
+const byte CH1_PIN = 2;  // Канал 1 (PD2 / INT0): поворот мишени вокруг оси (ручной режим)
+const byte CH2_PIN = 3;  // Канал 2 (PD3 / INT1): тумблер стабилизации (>1520 = вкл)
+const byte CH3_PIN = 4;  // Канал 3 (PD4 / PCINT20): триггер поворота на 90° (только при CH2 > 1520)
 const byte ESC_PIN = 9;  // Выход на реверсивный ESC (PB1 / OC1A - аппаратный ШИМ)
 
 // --- Диапазоны PWM ---
@@ -94,27 +95,26 @@ volatile unsigned long ch3_last = 0;
 // --- Флаги состояния ---
 bool isGyro        = false;
 bool isRotated     = false;
+bool mpuAvailable  = false;
 unsigned long ch3ActiveSince = 0;
 unsigned long ch3LowSince    = 0;
-int prevValidCh3   = 1000;
 double preTurnAngle = 0.0;
 bool systemReady    = false;
 
 MPU6050 mpu(Wire);
 
-// --- Аппаратный ШИМ на пине 9 (Timer1, 50 Гц, без прерываний) ---
+// --- Аппаратный ШИМ на пине D9 (Timer1, 50 Гц, без прерываний) ---
 void initHardwareESC() {
   pinMode(ESC_PIN, OUTPUT);
-  // Режим Fast PWM (Mode 14: ICR1 = TOP), предделитель 8 (1 тик = 0.5 мкс при 16 МГц)
   TCCR1A = (1 << COM1A1) | (1 << WGM11);
   TCCR1B = (1 << WGM13) | (1 << WGM12) | (1 << CS11);
-  ICR1 = 40000; // Период 20 000 мкс (50 Гц)
+  ICR1 = 40000;
   OCR1A = MOTOR_STOP * 2;
 }
 
 inline void writeESC(int us) {
   us = constrain(us, MOTOR_MIN, MOTOR_MAX);
-  OCR1A = us * 2; // Умножаем на 2, так как 1 тик таймера = 0.5 мкс
+  OCR1A = us * 2;
 }
 
 // --- Быстрая и безопасная нормализация угла в диапазон [-180; 180] ---
@@ -162,27 +162,35 @@ void setup() {
 
   initHardwareESC();
   writeESC(MOTOR_STOP);
-  delay(2000); // Пауза для инициализации ESC в нейтрали
-
-  byte status = mpu.begin();
-  if (status != 0) {
-    writeESC(MOTOR_STOP);
-    while (1);
-  }
-
-  delay(1000);
-  mpu.calcOffsets(); // Калибровка нуля (платформа должна стоять неподвижно)
-  delay(500);
+  delay(2000);
 
   attachInterrupt(digitalPinToInterrupt(CH1_PIN), rx_ch1, CHANGE);
   attachInterrupt(digitalPinToInterrupt(CH2_PIN), rx_ch2, CHANGE);
   PCICR  |= (1 << PCIE2);
-  PCMSK2 |= (1 << PCINT20); // Включаем прерывание только для пина D4 (PCINT20)
+  PCMSK2 |= (1 << PCINT20);
 
-  mpu.update();
-  finalTargetAngle = readGyroAngle();
-  targetAngle      = finalTargetAngle;
-  lastAngle        = targetAngle;
+  byte status = 1;
+  for (int attempt = 0; attempt < 3; attempt++) {
+    status = mpu.begin();
+    if (status == 0) break;
+    delay(200);
+  }
+
+  if (status == 0) {
+    delay(500);
+    mpu.calcOffsets();
+    delay(300);
+
+    mpu.update();
+    finalTargetAngle = normalizeAngle(readGyroAngle());
+    targetAngle      = finalTargetAngle;
+    lastAngle        = targetAngle;
+    mpuAvailable     = true;
+    Serial.println(F("MPU6050 OK"));
+  } else {
+    mpuAvailable = false;
+    Serial.println(F("MPU6050 ERROR: Fallback to manual mode only"));
+  }
 
   lastTime = micros();
   systemReady = true;
@@ -192,7 +200,7 @@ void loop() {
   if (!systemReady) return;
 
   // 1. Восстановление I2C при помехах от мотора
-  if (Wire.getWireTimeoutFlag()) {
+  if (mpuAvailable && Wire.getWireTimeoutFlag()) {
     Wire.clearWireTimeoutFlag();
     Wire.begin();
     Wire.setWireTimeout(3000, true);
@@ -202,7 +210,9 @@ void loop() {
   }
 
   // 2. Постоянный опрос гироскопа
-  mpu.update();
+  if (mpuAvailable) {
+    mpu.update();
+  }
 
   // 3. Failsafe по 1 и 2 каналам
   unsigned long nowUs = micros();
@@ -223,9 +233,9 @@ void loop() {
   interrupts();
 
   // Переключение режимов по 2-му каналу с гистерезисом
-  if (!isGyro && channel2 > GYRO_MODE_ON) {
+  if (mpuAvailable && !isGyro && channel2 > GYRO_MODE_ON) {
     mpu.update();
-    double freshAngle = readGyroAngle();
+    double freshAngle = normalizeAngle(readGyroAngle());
 
     if (!isnan(freshAngle) && !isinf(freshAngle)) {
       writeESC(MOTOR_STOP);
@@ -238,9 +248,8 @@ void loop() {
       lastTime = micros() - 6000;
       ch3ActiveSince = 0;
       ch3LowSince = 0;
-      prevValidCh3 = channel3;
     }
-  } else if (isGyro && channel2 < GYRO_MODE_OFF) {
+  } else if (isGyro && (channel2 < GYRO_MODE_OFF || !mpuAvailable)) {
     isGyro = false;
     isRotated = false;
     integral = 0;
@@ -261,16 +270,6 @@ void loop() {
 
   } else {
     // РЕЖИМ 2: Стабилизация + поворот на ±90° по 3-му каналу
-    
-    // Фильтр одиночных выбросов (игнорируем скачок >450 мкс за 1 цикл, требуем подтверждения)
-    if (abs(channel3 - prevValidCh3) > 450) {
-      prevValidCh3 = channel3;
-      channel3 = isRotated ? 2000 : 1000; 
-    } else {
-      prevValidCh3 = channel3;
-    }
-
-    // Двусторонний антидребезг (и на включение, и на возврат)
     if (channel3 > TURN_TRIGGER_ON) {
       ch3LowSince = 0;
       if (ch3ActiveSince == 0) {
@@ -278,7 +277,8 @@ void loop() {
       } else if (millis() - ch3ActiveSince >= CH3_DEBOUNCE_MS && !isRotated) {
         randomSeed(micros());
         preTurnAngle = finalTargetAngle;
-        finalTargetAngle = preTurnAngle + ((random(0, 2) == 0) ? -TURN_ANGLE : TURN_ANGLE);
+        double delta = (random(0, 2) == 0) ? -TURN_ANGLE : TURN_ANGLE;
+        finalTargetAngle = normalizeAngle(preTurnAngle + delta);
         isRotated = true;
       }
     } else if (channel3 < TURN_TRIGGER_OFF) {
@@ -286,9 +286,12 @@ void loop() {
       if (ch3LowSince == 0) {
         ch3LowSince = millis();
       } else if (millis() - ch3LowSince >= CH3_DEBOUNCE_MS && isRotated) {
-        finalTargetAngle = preTurnAngle;
+        finalTargetAngle = normalizeAngle(preTurnAngle);
         isRotated = false;
       }
+    } else {
+      ch3ActiveSince = 0;
+      ch3LowSince = 0;
     }
 
     tracking();
@@ -299,26 +302,23 @@ void loop() {
 void tracking() {
   unsigned long now = micros();
   double dt = (now - lastTime) / 1000000.0;
-  if (dt < 0.005) return; // Частота цикла не выше 200 Гц
+  if (dt < 0.005) return;
   lastTime = now;
 
-  // Плавное изменение целевого угла (ограничение угловой скорости)
   double diff = normalizeAngle(finalTargetAngle - targetAngle);
   double maxStep = TURN_SPEED * dt;
 
   if (fabs(diff) <= maxStep) {
     targetAngle = finalTargetAngle;
   } else {
-    targetAngle += (diff > 0 ? maxStep : -maxStep);
+    targetAngle = normalizeAngle(targetAngle + (diff > 0 ? maxStep : -maxStep));
   }
 
   double currentAngle = readGyroAngle();
   if (isnan(currentAngle) || isinf(currentAngle)) return;
 
-  // Ошибка по кратчайшему пути [-180; 180]
   double error = normalizeAngle(targetAngle - currentAngle);
 
-  // Интегральная составляющая с защитой от насыщения и сбросом в зоне тормоза
   if (fabs(error) < INTEGRAL_ZONE && fabs(error) > POSITION_TOLERANCE) {
     integral += error * dt;
     double maxI = INTEGRAL_LIMIT_US / Ki;
@@ -327,14 +327,12 @@ void tracking() {
     integral = 0;
   }
 
-  // Производная по измерению с защитой от скачка через ±180°
   double deltaAngle = normalizeAngle(currentAngle - lastAngle);
   double dInput = deltaAngle / dt;
   lastAngle = currentAngle;
 
   double output = Kp * error - Kd * dInput + Ki * integral;
 
-  // Активация тормоза ESC при попадании в допуск или компенсация мертвой зоны
   int pwm = MOTOR_STOP;
   if (fabs(error) > POSITION_TOLERANCE) {
     if (output > 0) output += ESC_DEADBAND_COMP;
