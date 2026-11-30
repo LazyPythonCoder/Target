@@ -1,13 +1,13 @@
-При отскоке мишени возле угла 90 градусов надо поменять параметры на 
-Поменяйте эти 4 значения в начале скетча:
-1. ESC_DEADBAND_COMP снизить с 48 до 36 (или 38)
-Это главный источник «перекидывания» мишени через ноль. При 36 мотор сохранит уверенную тягу для доводки, но не будет перебрасывать платформу в обратную сторону.
-2. Kd увеличить с 0.85 до 1.15
-Дифференциальная составляющая работает как электронный амортизатор: она сильнее притормаживает мотор заранее на подлете к углу, гася инерцию 15 кг еще до того, как сработает механический тормоз ESC.
-3. POSITION_TOLERANCE увеличить с 1.2f до 1.6f
-Расширит «ловушку» нейтрали, чтобы тормоз ESC схватывал мишень с первого попадания в сектор без попыток реверса на ±1.5°.
-4. Ki вернуть с 0.8 на 0.6
-При быстрой остановке после поворота на 90° интегратор успевает накопить лишнее значение во время торможения и сам толкает мишень назад. Снижение Ki уберет этот «отскок».
+// При отскоке мишени возле угла 90 градусов надо поменять параметры на 
+// Поменяйте эти 4 значения в начале скетча:
+// 1. ESC_DEADBAND_COMP снизить с 48 до 36 (или 38)
+// Это главный источник «перекидывания» мишени через ноль. При 36 мотор сохранит уверенную тягу для доводки, но не будет перебрасывать платформу в обратную сторону.
+// 2. Kd увеличить с 0.85 до 1.15
+// Дифференциальная составляющая работает как электронный амортизатор: она сильнее притормаживает мотор заранее на подлете к углу, гася инерцию 15 кг еще до того, как сработает механический тормоз ESC.
+// 3. POSITION_TOLERANCE увеличить с 1.2f до 1.6f
+// Расширит «ловушку» нейтрали, чтобы тормоз ESC схватывал мишень с первого попадания в сектор без попыток реверса на ±1.5°.
+// 4. Ki вернуть с 0.8 на 0.6
+// При быстрой остановке после поворота на 90° интегратор успевает накопить лишнее значение во время торможения и сам толкает мишень назад. Снижение Ki уберет этот «отскок».
 
 
 
@@ -29,17 +29,16 @@
 
 
 #include <Wire.h>
-#include <Servo.h>
 #include <MPU6050_light.h>
 
 // --- Настройка ориентации датчика ---
 constexpr bool GYRO_INVERTED = false;
 
-// --- Пины ---
-const byte CH1_PIN = 2;  // Канал 1: поворот мишени вокруг оси (ручной режим)
-const byte CH2_PIN = 3;  // Канал 2: тумблер стабилизации (>1500 = вкл)
-const byte CH3_PIN = 4;  // Канал 3: триггер поворота на 90° (только при CH2 > 1500)
-const byte ESC_PIN = 9;  // Выход на реверсивный ESC
+// --- Пины (Не менять, привязаны к аппаратным регистрам и таймеру!) ---
+const byte CH1_PIN = 2;  // Канал 1 (PD2): поворот мишени вокруг оси (ручной режим)
+const byte CH2_PIN = 3;  // Канал 2 (PD3): тумблер стабилизации (>1500 = вкл)
+const byte CH3_PIN = 4;  // Канал 3 (PD4): триггер поворота на 90° (только при CH2 > 1500)
+const byte ESC_PIN = 9;  // Выход на реверсивный ESC (PB1 / OC1A - аппаратный ШИМ)
 
 // --- Диапазоны PWM ---
 const int MOTOR_STOP = 1500;
@@ -57,18 +56,18 @@ constexpr int PULSE_MAX          = 2200;
 
 // --- Параметры движения и защиты ---
 constexpr unsigned long FAILSAFE_US      = 250000UL; // 250 мс без сигнала = стоп
-constexpr unsigned long CH3_DEBOUNCE_MS  = 50UL;     // антидребезг 3-го канала
+constexpr unsigned long CH3_DEBOUNCE_MS  = 60UL;     // антидребезг 3-го канала (вкл и выкл)
 constexpr float TURN_ANGLE               = 90.0f;
-constexpr double TURN_SPEED              = 140.0;    // скорость поворота (град/сек) -> ~0.85 сек на 90°
-constexpr float POSITION_TOLERANCE       = 1.2f;     // зона срабатывания тормоза ESC (град)
+constexpr double TURN_SPEED              = 140.0;    // скорость поворота (град/сек)
+constexpr float POSITION_TOLERANCE       = 1.6f;     // зона срабатывания тормоза ESC (град)
 constexpr float INTEGRAL_ZONE            = 15.0f;    // зона работы интеграла (град)
 constexpr float INTEGRAL_LIMIT_US        = 150.0f;   // предел вклада I (мкс)
-constexpr int ESC_DEADBAND_COMP          = 48;       // компенсация мертвой зоны для быстрой доводки
+constexpr int ESC_DEADBAND_COMP          = 38;       // компенсация мертвой зоны ESC
 
 // --- Коэффициенты PID ---
 double Kp = 5.0;
-double Ki = 0.8;  // Увеличено для уверенного дожима последних 2-3°
-double Kd = 0.85;
+double Ki = 0.6;
+double Kd = 1.15;
 
 double targetAngle      = 0.0;
 double finalTargetAngle = 0.0;
@@ -95,19 +94,34 @@ volatile unsigned long ch3_last = 0;
 // --- Флаги состояния ---
 bool isGyro        = false;
 bool isRotated     = false;
-bool lastCh3Active = false;
 unsigned long ch3ActiveSince = 0;
+unsigned long ch3LowSince    = 0;
+int prevValidCh3   = 1000;
 double preTurnAngle = 0.0;
 bool systemReady    = false;
 
 MPU6050 mpu(Wire);
-Servo esc;
 
-// --- Нормализация любого угла/разницы в диапазон [-180; 180] ---
+// --- Аппаратный ШИМ на пине 9 (Timer1, 50 Гц, без прерываний) ---
+void initHardwareESC() {
+  pinMode(ESC_PIN, OUTPUT);
+  // Режим Fast PWM (Mode 14: ICR1 = TOP), предделитель 8 (1 тик = 0.5 мкс при 16 МГц)
+  TCCR1A = (1 << COM1A1) | (1 << WGM11);
+  TCCR1B = (1 << WGM13) | (1 << WGM12) | (1 << CS11);
+  ICR1 = 40000; // Период 20 000 мкс (50 Гц)
+  OCR1A = MOTOR_STOP * 2;
+}
+
+inline void writeESC(int us) {
+  us = constrain(us, MOTOR_MIN, MOTOR_MAX);
+  OCR1A = us * 2; // Умножаем на 2, так как 1 тик таймера = 0.5 мкс
+}
+
+// --- Быстрая и безопасная нормализация угла в диапазон [-180; 180] ---
 inline double normalizeAngle(double angle) {
-  while (angle > 180.0)  angle -= 360.0;
-  while (angle < -180.0) angle += 360.0;
-  return angle;
+  angle = fmod(angle + 180.0, 360.0);
+  if (angle < 0.0) angle += 360.0;
+  return angle - 180.0;
 }
 
 // --- Чтение угла с учётом переворота датчика ---
@@ -116,11 +130,11 @@ inline double readGyroAngle() {
   return GYRO_INVERTED ? -angle : angle;
 }
 
-// --- Обработчик импульсов приёмника ---
-static void measurePulse(byte pin, volatile unsigned long &start, volatile bool &measuring,
-                         volatile int &value, volatile unsigned long &last) {
+// --- Обработчик импульсов с прямым чтением регистра PIND ---
+static inline void measurePulseFast(bool isHigh, volatile unsigned long &start, volatile bool &measuring,
+                                    volatile int &value, volatile unsigned long &last) {
   unsigned long now = micros();
-  if (digitalRead(pin) == HIGH) {
+  if (isHigh) {
     start = now;
     measuring = true;
   } else if (measuring) {
@@ -133,9 +147,9 @@ static void measurePulse(byte pin, volatile unsigned long &start, volatile bool 
   }
 }
 
-void rx_ch1() { measurePulse(CH1_PIN, ch1_start, ch1_measuring, ch1_val, ch1_last); }
-void rx_ch2() { measurePulse(CH2_PIN, ch2_start, ch2_measuring, ch2_val, ch2_last); }
-ISR(PCINT2_vect) { measurePulse(CH3_PIN, ch3_start, ch3_measuring, ch3_val, ch3_last); }
+void rx_ch1() { measurePulseFast(PIND & (1 << PD2), ch1_start, ch1_measuring, ch1_val, ch1_last); }
+void rx_ch2() { measurePulseFast(PIND & (1 << PD3), ch2_start, ch2_measuring, ch2_val, ch2_last); }
+ISR(PCINT2_vect) { measurePulseFast(PIND & (1 << PD4), ch3_start, ch3_measuring, ch3_val, ch3_last); }
 
 void setup() {
   Serial.begin(115200);
@@ -146,14 +160,13 @@ void setup() {
   pinMode(CH2_PIN, INPUT);
   pinMode(CH3_PIN, INPUT);
 
-  esc.attach(ESC_PIN, 1000, 2000);
-  esc.writeMicroseconds(MOTOR_STOP);
+  initHardwareESC();
+  writeESC(MOTOR_STOP);
   delay(2000); // Пауза для инициализации ESC в нейтрали
 
   byte status = mpu.begin();
   if (status != 0) {
-    esc.writeMicroseconds(MOTOR_STOP);
-    esc.detach();
+    writeESC(MOTOR_STOP);
     while (1);
   }
 
@@ -164,7 +177,7 @@ void setup() {
   attachInterrupt(digitalPinToInterrupt(CH1_PIN), rx_ch1, CHANGE);
   attachInterrupt(digitalPinToInterrupt(CH2_PIN), rx_ch2, CHANGE);
   PCICR  |= (1 << PCIE2);
-  PCMSK2 |= (1 << PCINT20);
+  PCMSK2 |= (1 << PCINT20); // Включаем прерывание только для пина D4 (PCINT20)
 
   mpu.update();
   finalTargetAngle = readGyroAngle();
@@ -183,7 +196,7 @@ void loop() {
     Wire.clearWireTimeoutFlag();
     Wire.begin();
     Wire.setWireTimeout(3000, true);
-    esc.writeMicroseconds(MOTOR_STOP);
+    writeESC(MOTOR_STOP);
     lastTime = micros();
     return;
   }
@@ -197,7 +210,7 @@ void loop() {
     isGyro = false;
     isRotated = false;
     integral = 0;
-    esc.writeMicroseconds(MOTOR_STOP);
+    writeESC(MOTOR_STOP);
     return;
   }
 
@@ -215,7 +228,7 @@ void loop() {
     double freshAngle = readGyroAngle();
 
     if (!isnan(freshAngle) && !isinf(freshAngle)) {
-      esc.writeMicroseconds(MOTOR_STOP);
+      writeESC(MOTOR_STOP);
       isGyro = true;
       isRotated = false;
       integral = 0;
@@ -223,53 +236,60 @@ void loop() {
       targetAngle = freshAngle;
       lastAngle = freshAngle;
       lastTime = micros() - 6000;
-      lastCh3Active = (channel3 > TURN_TRIGGER_OFF);
       ch3ActiveSince = 0;
+      ch3LowSince = 0;
+      prevValidCh3 = channel3;
     }
   } else if (isGyro && channel2 < GYRO_MODE_OFF) {
     isGyro = false;
     isRotated = false;
     integral = 0;
     ch3ActiveSince = 0;
+    ch3LowSince = 0;
   }
 
   // --- ВЫПОЛНЕНИЕ ТЕКУЩЕГО РЕЖИМА ---
   if (!isGyro) {
-    // РЕЖИМ 1: Ручное управление (в нейтрали срабатывает тормоз ESC)
+    // РЕЖИМ 1: Ручное управление (канал 1 активен, только когда канал 2 выключен)
     int esc_signal;
     if (channel1 > MANUAL_DEADBAND_LO && channel1 < MANUAL_DEADBAND_HI) {
       esc_signal = MOTOR_STOP;
     } else {
       esc_signal = constrain(channel1, MOTOR_MIN, MOTOR_MAX);
     }
-    esc.writeMicroseconds(esc_signal);
+    writeESC(esc_signal);
 
   } else {
     // РЕЖИМ 2: Стабилизация + поворот на ±90° по 3-му каналу
-    bool rawCh3High = (channel3 > TURN_TRIGGER_ON);
-    bool currentCh3Active = false;
+    
+    // Фильтр одиночных выбросов (игнорируем скачок >450 мкс за 1 цикл, требуем подтверждения)
+    if (abs(channel3 - prevValidCh3) > 450) {
+      prevValidCh3 = channel3;
+      channel3 = isRotated ? 2000 : 1000; 
+    } else {
+      prevValidCh3 = channel3;
+    }
 
-    if (rawCh3High) {
+    // Двусторонний антидребезг (и на включение, и на возврат)
+    if (channel3 > TURN_TRIGGER_ON) {
+      ch3LowSince = 0;
       if (ch3ActiveSince == 0) {
         ch3ActiveSince = millis();
-      } else if (millis() - ch3ActiveSince >= CH3_DEBOUNCE_MS) {
-        currentCh3Active = true;
+      } else if (millis() - ch3ActiveSince >= CH3_DEBOUNCE_MS && !isRotated) {
+        randomSeed(micros());
+        preTurnAngle = finalTargetAngle;
+        finalTargetAngle = preTurnAngle + ((random(0, 2) == 0) ? -TURN_ANGLE : TURN_ANGLE);
+        isRotated = true;
       }
-    } else {
+    } else if (channel3 < TURN_TRIGGER_OFF) {
       ch3ActiveSince = 0;
-      currentCh3Active = false;
+      if (ch3LowSince == 0) {
+        ch3LowSince = millis();
+      } else if (millis() - ch3LowSince >= CH3_DEBOUNCE_MS && isRotated) {
+        finalTargetAngle = preTurnAngle;
+        isRotated = false;
+      }
     }
-
-    if (currentCh3Active && !lastCh3Active && !isRotated) {
-      randomSeed(micros());
-      preTurnAngle = finalTargetAngle;
-      finalTargetAngle = preTurnAngle + ((random(0, 2) == 0) ? -TURN_ANGLE : TURN_ANGLE);
-      isRotated = true;
-    } else if (channel3 < TURN_TRIGGER_OFF && isRotated) {
-      finalTargetAngle = preTurnAngle;
-      isRotated = false;
-    }
-    lastCh3Active = currentCh3Active;
 
     tracking();
   }
@@ -298,12 +318,12 @@ void tracking() {
   // Ошибка по кратчайшему пути [-180; 180]
   double error = normalizeAngle(targetAngle - currentAngle);
 
-  // Интегральная составляющая с защитой от насыщения
+  // Интегральная составляющая с защитой от насыщения и сбросом в зоне тормоза
   if (fabs(error) < INTEGRAL_ZONE && fabs(error) > POSITION_TOLERANCE) {
     integral += error * dt;
     double maxI = INTEGRAL_LIMIT_US / Ki;
     integral = constrain(integral, -maxI, maxI);
-  } else if (fabs(error) >= INTEGRAL_ZONE) {
+  } else {
     integral = 0;
   }
 
@@ -321,10 +341,8 @@ void tracking() {
     else if (output < 0) output -= ESC_DEADBAND_COMP;
     pwm = constrain(MOTOR_STOP + (int)output, MOTOR_MIN, MOTOR_MAX);
   } else {
-    // Мишень в нужной точке — подаем нейтраль, чтобы ESC включил тормоз
     pwm = MOTOR_STOP;
   }
 
-  esc.writeMicroseconds(pwm);
+  writeESC(pwm);
 }
-
