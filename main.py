@@ -72,7 +72,7 @@ def change_color_red(number_of_button: int):
         case _:
             pass
 
-    # playsound("bung.mp3")
+    playsound("bung.mp3")
 
 
 def change_color_red_head(number_of_button: int):
