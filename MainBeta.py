@@ -261,8 +261,10 @@ def get_telemetry():
                                 # Голова и туловище в одлин цвет так как у гонга нет разделения на области
                                 change_color_red_head(2)
                                 change_color_red(2)
-                                t2 = threading.Timer(1.0, change_color_green, args=[2])
-                                t2.start()
+                                t21 = threading.Timer(1.0, change_color_green, args=[2])
+                                t22 = threading.Timer(1.0, change_color_green_head, args=[2])
+                                t21.start()
+                                t22.start()
 
                             case "3":
                                 tar3 = int(num_tar)
