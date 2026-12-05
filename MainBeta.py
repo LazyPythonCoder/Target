@@ -189,15 +189,12 @@ def get_telemetry():
                             if time.time() - start_time3 > 4:
                                 print("Мишень №3 поражена")
                                 start_time3 = time.time()
-                                t3 = threading.Timer(7.0, relay_trigger, args=[3])
-                                t3.start()
 
                         case 'SHM4':
                             if time.time() - start_time4 > 4:
                                 print("Мишень №4 поражена")
                                 start_time4 = time.time()
-                                t4 = threading.Timer(7.0, relay_trigger, args=[4])
-                                t4.start()
+                               
 
                         case _:
                             print("Что это было?")
@@ -225,7 +222,7 @@ def get_telemetry():
                             case "2":
                                 print("Мишень №2 поражена")
                                 tar2 = int(num_tar)
-                                # Голова и туловище в один цвет, так как у гонга нет разделения на области
+                                # Голова и туловище в один цвет, так как у гонга нет разделения на области. Идет сообщение вида 2-M-2.
                                 change_color_red_head(2)
                                 change_color_red(2)
                                 t21 = threading.Timer(1.0, change_color_green, args=[2])
@@ -239,6 +236,9 @@ def get_telemetry():
                                     change_color_red_head(3)
                                 if zona == "2":
                                     change_color_red(3)
+
+                                t3 = threading.Timer(5.0, relay_trigger, args=[3])
+                                t3.start()
 
                             case "4":
                                 tar4 = int(num_tar)
