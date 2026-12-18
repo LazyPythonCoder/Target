@@ -247,6 +247,9 @@ def get_telemetry():
                                 if zona == "2":
                                     change_color_red(4)
 
+                                t4 = threading.Timer(5.0, relay_trigger, args=[4])
+                                t4.start()
+
                     set_new_text_label()  # Обновляем данные о поражениях
 
         except Exception as e:
